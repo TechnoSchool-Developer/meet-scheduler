@@ -1,0 +1,111 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id                    String             @id @default(cuid())
+  email                 String             @unique
+  name                  String
+  avatarUrl             String?
+  timezone              String             @default("Asia/Kolkata")
+  defaultDuration       Int                @default(30)
+  googleRefreshTokenEnc String?
+  googleAccessToken     String?
+  tokenExpiresAt        DateTime?
+  isGoogleConnected     Boolean            @default(false)
+  createdAt             DateTime           @default(now())
+  updatedAt             DateTime           @updatedAt
+
+  clients               Client[]
+  meetings              Meeting[]
+  availabilityRules     AvailabilityRule[]
+  notifications         Notification[]
+}
+
+model Client {
+  id        String            @id @default(cuid())
+  userId    String
+  user      User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name      String
+  email     String
+  phone     String?
+  company   String?
+  timezone  String            @default("Asia/Kolkata")
+  notes     String?
+  createdAt DateTime          @default(now())
+  updatedAt DateTime          @updatedAt
+
+  meetings  MeetingAttendee[]
+
+  @@index([userId])
+  @@unique([userId, email])
+}
+
+model Meeting {
+  id            String            @id @default(cuid())
+  userId        String
+  user          User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title         String
+  description   String?
+  startTime     DateTime
+  endTime       DateTime
+  timezone      String            @default("Asia/Kolkata")
+  status        String            @default("SCHEDULED") // SCHEDULED | COMPLETED | CANCELLED
+  googleEventId String?
+  meetLink      String?
+  notifyEmails  String?           // Comma-separated Gmail/email recipients for notifications
+  isSimulated   Boolean           @default(false)
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+
+  attendees     MeetingAttendee[]
+
+  @@index([userId, startTime])
+  @@index([userId, status])
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  message   String
+  type      String   @default("INFO") // SCHEDULED | RESCHEDULED | CANCELLED | EMAIL | INFO
+  link      String?
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([userId, isRead])
+}
+
+model MeetingAttendee {
+  id             String  @id @default(cuid())
+  meetingId      String
+  meeting        Meeting @relation(fields: [meetingId], references: [id], onDelete: Cascade)
+  clientId       String?
+  client         Client? @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  name           String
+  email          String
+  responseStatus String  @default("PENDING") // PENDING | ACCEPTED | DECLINED
+
+  @@index([meetingId])
+  @@index([clientId])
+}
+
+model AvailabilityRule {
+  id        String  @id @default(cuid())
+  userId    String
+  user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  dayOfWeek Int     // 0 = Sunday ... 6 = Saturday
+  startTime String  // "09:00"
+  endTime   String  // "18:00"
+  isActive  Boolean @default(true)
+
+  @@unique([userId, dayOfWeek])
+}
