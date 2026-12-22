@@ -90,10 +90,14 @@ export async function POST(req: NextRequest) {
     );
 
     const notifyList = parseEmailList(parsed.data.notifyEmails);
+    const hasPersonSlots =
+      Array.isArray(parsed.data.personSlots) &&
+      parsed.data.personSlots.length > 0;
     const isSeparateMode =
-      Boolean(parsed.data.separateMeetings) && notifyList.length > 1;
+      Boolean(parsed.data.separateMeetings) &&
+      (hasPersonSlots || notifyList.length > 1);
 
-    // Check conflicts before booking (skipped in separate-per-person mode so same time slots are allowed)
+    // Check conflicts before booking (skipped in separate-per-person mode so custom/same time slots are allowed)
     if (!parsed.data.ignoreConflicts && !isSeparateMode) {
       const { busy } = await checkCalendarAvailability(
         user.id,
@@ -113,37 +117,87 @@ export async function POST(req: NextRequest) {
     }
 
     if (isSeparateMode) {
+      const slots: { email: string; start: Date; end: Date }[] = hasPersonSlots
+        ? parsed.data.personSlots!.map((s) => {
+            const st = new Date(s.startTime);
+            return {
+              email: s.email.trim().toLowerCase(),
+              start: st,
+              end: new Date(st.getTime() + parsed.data.durationMinutes * 60_000),
+            };
+          })
+        : notifyList.map((email) => ({
+            email,
+            start: startTime,
+            end: endTime,
+          }));
+
+      const useSameLink = Boolean(parsed.data.useSameLink);
+      let sharedMeetLink: string | null = null;
+      let sharedIsSimulated = false;
+
       const createdMeetings = [];
       let sentCount = 0;
       let simulatedCount = 0;
 
-      for (const email of notifyList) {
-        const label = email.split("@")[0];
+      for (let i = 0; i < slots.length; i++) {
+        const slot = slots[i];
+        const label = slot.email.split("@")[0];
         const meetingTitle = `${parsed.data.title} (${label})`;
 
-        const { googleEventId, meetLink, isSimulated } =
-          await createGoogleMeetEvent({
+        let googleEventId: string | null = null;
+        let meetLink: string;
+        let isSimulated: boolean;
+
+        if (useSameLink && sharedMeetLink) {
+          // Reuse the exact same Meet link for subsequent people at their own time
+          const descriptionWithLink = parsed.data.description
+            ? `${parsed.data.description}\n\nGoogle Meet Link: ${sharedMeetLink}`
+            : `Google Meet Link: ${sharedMeetLink}`;
+
+          const calResult = await createGoogleMeetEvent({
+            userId: user.id,
+            title: meetingTitle,
+            description: descriptionWithLink,
+            startTime: slot.start,
+            endTime: slot.end,
+            timezone: parsed.data.timezone,
+            attendees: [{ email: slot.email }],
+          });
+          googleEventId = calResult.googleEventId;
+          meetLink = sharedMeetLink;
+          isSimulated = sharedIsSimulated;
+        } else {
+          const calResult = await createGoogleMeetEvent({
             userId: user.id,
             title: meetingTitle,
             description: parsed.data.description,
-            startTime,
-            endTime,
+            startTime: slot.start,
+            endTime: slot.end,
             timezone: parsed.data.timezone,
-            attendees: [{ email }],
+            attendees: [{ email: slot.email }],
           });
+          googleEventId = calResult.googleEventId;
+          meetLink = calResult.meetLink;
+          isSimulated = calResult.isSimulated;
+          if (useSameLink && !sharedMeetLink) {
+            sharedMeetLink = meetLink;
+            sharedIsSimulated = isSimulated;
+          }
+        }
 
         const meeting = await prisma.meeting.create({
           data: {
             userId: user.id,
             title: meetingTitle,
             description: parsed.data.description || null,
-            startTime,
-            endTime,
+            startTime: slot.start,
+            endTime: slot.end,
             timezone: parsed.data.timezone,
             status: "SCHEDULED",
             googleEventId,
             meetLink,
-            notifyEmails: email,
+            notifyEmails: slot.email,
             isSimulated,
           },
           include: {
@@ -152,12 +206,12 @@ export async function POST(req: NextRequest) {
         });
 
         const emailResult = await sendMeetingEmailNotification({
-          recipients: [email],
+          recipients: [slot.email],
           action: "SCHEDULED",
           title: meeting.title,
           description: meeting.description,
-          startTime,
-          endTime,
+          startTime: slot.start,
+          endTime: slot.end,
           timezone: meeting.timezone,
           meetLink,
         });
@@ -171,13 +225,13 @@ export async function POST(req: NextRequest) {
       await createInAppNotification({
         userId: user.id,
         type: "SCHEDULED",
-        title: `${createdMeetings.length} separate meetings scheduled`,
+        title: `${createdMeetings.length} separate meeting${createdMeetings.length === 1 ? "" : "s"} scheduled`,
         message:
           sentCount > 0
-            ? `Individual Meet links & Gmail notifications sent to ${sentCount}/${notifyList.length} recipients.`
+            ? `Gmail notifications sent to ${sentCount}/${slots.length} recipients${useSameLink ? " (shared Meet link)" : ""}.`
             : simulatedCount > 0
-            ? `${createdMeetings.length} separate meetings saved (Gmail demo mode).`
-            : `${createdMeetings.length} separate meetings created for ${parsed.data.title}.`,
+            ? `${createdMeetings.length} meetings saved (Gmail demo mode).`
+            : `${createdMeetings.length} meetings created for ${parsed.data.title}.`,
         link: "/meetings",
       });
 

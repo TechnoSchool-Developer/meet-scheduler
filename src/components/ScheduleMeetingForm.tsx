@@ -7,6 +7,8 @@ import {
   ArrowLeft,
   CalendarCheck,
   ExternalLink,
+  Plus,
+  Trash2,
   Video,
 } from "lucide-react";
 import {
@@ -27,11 +29,26 @@ interface CreatedMeeting {
   isSimulated: boolean;
 }
 
+interface PersonSlot {
+  id: string;
+  email: string;
+  time: string; // "HH:mm"
+}
+
 function getDefaultDate(): string {
   const d = new Date();
   d.setDate(d.getDate() + 1);
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function addMinutesToTime(timeStr: string, minutesToAdd: number): string {
+  const [h, m] = timeStr.split(":").map((n) => parseInt(n, 10));
+  if (Number.isNaN(h) || Number.isNaN(m)) return "10:00";
+  const total = (h * 60 + m + minutesToAdd) % (24 * 60);
+  const nextH = Math.floor(total / 60);
+  const nextM = total % 60;
+  return `${String(nextH).padStart(2, "0")}:${String(nextM).padStart(2, "0")}`;
 }
 
 export function ScheduleMeetingForm({
@@ -51,15 +68,36 @@ export function ScheduleMeetingForm({
   const [timezone, setTimezone] = useState(defaultTimezone || "Asia/Kolkata");
   const [notifyEmails, setNotifyEmails] = useState("");
   const [separateMeetings, setSeparateMeetings] = useState(true);
+  const [useSameLink, setUseSameLink] = useState(true);
+  const [personSlots, setPersonSlots] = useState<PersonSlot[]>([
+    { id: "slot-1", email: "", time: "10:00" },
+  ]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [conflictPrompt, setConflictPrompt] = useState(false);
   const [createdList, setCreatedList] = useState<CreatedMeeting[]>([]);
 
-  const parsedEmailCount = notifyEmails
-    .split(/[\s,;]+/)
-    .map((s) => s.trim())
-    .filter((s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)).length;
+  function addPersonSlot() {
+    const lastTime =
+      personSlots.length > 0
+        ? personSlots[personSlots.length - 1].time
+        : time;
+    const nextTime = addMinutesToTime(lastTime, duration);
+    setPersonSlots((prev) => [
+      ...prev,
+      { id: `slot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, email: "", time: nextTime },
+    ]);
+  }
+
+  function updatePersonSlot(id: string, patch: Partial<PersonSlot>) {
+    setPersonSlots((prev) =>
+      prev.map((slot) => (slot.id === id ? { ...slot, ...patch } : slot))
+    );
+  }
+
+  function removePersonSlot(id: string) {
+    setPersonSlots((prev) => prev.filter((slot) => slot.id !== id));
+  }
 
   async function submitMeeting(ignoreConflicts = false) {
     setSubmitting(true);
@@ -67,25 +105,67 @@ export function ScheduleMeetingForm({
     setConflictPrompt(false);
 
     try {
-      const startTime = new Date(`${date}T${time}:00`);
-      if (Number.isNaN(startTime.getTime())) {
-        setError("Please select a valid date and time.");
-        return;
-      }
+      let payload: Record<string, unknown>;
 
-      const res = await fetch("/api/meetings", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      if (separateMeetings) {
+        const filledSlots = personSlots.filter((s) => s.email.trim().length > 0);
+        if (filledSlots.length === 0) {
+          setError("Please enter at least one person's email address.");
+          return;
+        }
+
+        const formattedSlots = [];
+        for (const s of filledSlots) {
+          const email = s.email.trim().toLowerCase();
+          if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+            setError(`Please enter a valid email address: "${s.email}"`);
+            return;
+          }
+          const st = new Date(`${date}T${s.time}:00`);
+          if (Number.isNaN(st.getTime())) {
+            setError(`Please pick a valid time for ${email}.`);
+            return;
+          }
+          formattedSlots.push({
+            email,
+            startTime: st.toISOString(),
+          });
+        }
+
+        payload = {
+          title,
+          description: description || null,
+          startTime: formattedSlots[0].startTime,
+          durationMinutes: duration,
+          timezone,
+          separateMeetings: true,
+          useSameLink,
+          personSlots: formattedSlots,
+          ignoreConflicts: true,
+        };
+      } else {
+        const startTime = new Date(`${date}T${time}:00`);
+        if (Number.isNaN(startTime.getTime())) {
+          setError("Please select a valid date and time.");
+          return;
+        }
+
+        payload = {
           title,
           description: description || null,
           startTime: startTime.toISOString(),
           durationMinutes: duration,
           timezone,
           notifyEmails: notifyEmails || null,
-          separateMeetings,
+          separateMeetings: false,
           ignoreConflicts,
-        }),
+        };
+      }
+
+      const res = await fetch("/api/meetings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
       });
 
       const data = await res.json();
@@ -120,6 +200,10 @@ export function ScheduleMeetingForm({
   if (createdList.length > 0) {
     const isMulti = createdList.length > 1;
     const anySimulated = createdList.some((m) => m.isSimulated);
+    const allSameLink =
+      isMulti &&
+      createdList.every((m) => m.meetLink && m.meetLink === createdList[0].meetLink);
+
     return (
       <div className="max-w-xl mx-auto rounded-2xl bg-white border border-slate-200 p-8 shadow-sm text-center space-y-5">
         <div className="h-14 w-14 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto">
@@ -134,8 +218,10 @@ export function ScheduleMeetingForm({
           <p className="text-sm text-slate-500 mt-1">
             {anySimulated
               ? "Saved with demo Google Meet links."
+              : allSameLink
+              ? "Each person received their own time slot with the same Google Meet link."
               : isMulti
-              ? "Each person received their own separate Google Meet link and Gmail notification."
+              ? "Each person received their own Google Meet link and Gmail notification."
               : "Google Calendar event created with a Google Meet link."}
           </p>
         </div>
@@ -194,6 +280,7 @@ export function ScheduleMeetingForm({
               setCreatedList([]);
               setTitle("");
               setDescription("");
+              setPersonSlots([{ id: "slot-1", email: "", time: "10:00" }]);
             }}
             className="rounded-lg bg-blue-600 hover:bg-blue-700 px-4 py-2 text-sm font-medium text-white cursor-pointer"
           >
@@ -274,7 +361,7 @@ export function ScheduleMeetingForm({
           </div>
         </div>
 
-        {/* Date, Time, Duration */}
+        {/* Date, (optional single Start Time), Duration, Timezone */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1.5">
@@ -288,18 +375,38 @@ export function ScheduleMeetingForm({
               className="w-full rounded-lg border border-slate-200 px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
           </div>
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-              Start Time *
-            </label>
-            <input
-              required
-              type="time"
-              value={time}
-              onChange={(e) => setTime(e.target.value)}
-              className="w-full rounded-lg border border-slate-200 px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
-          </div>
+
+          {!separateMeetings ? (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Start Time *
+              </label>
+              <input
+                required
+                type="time"
+                value={time}
+                onChange={(e) => setTime(e.target.value)}
+                className="w-full rounded-lg border border-slate-200 px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+            </div>
+          ) : (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Timezone
+              </label>
+              <select
+                value={timezone}
+                onChange={(e) => setTimezone(e.target.value)}
+                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+              >
+                {COMMON_TIMEZONES.map((tz) => (
+                  <option key={tz.value} value={tz.value}>
+                    {tz.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -325,42 +432,28 @@ export function ScheduleMeetingForm({
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-              Timezone
-            </label>
-            <select
-              value={timezone}
-              onChange={(e) => setTimezone(e.target.value)}
-              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-            >
-              {COMMON_TIMEZONES.map((tz) => (
-                <option key={tz.value} value={tz.value}>
-                  {tz.label}
-                </option>
-              ))}
-            </select>
-          </div>
+          {!separateMeetings && (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Timezone
+              </label>
+              <select
+                value={timezone}
+                onChange={(e) => setTimezone(e.target.value)}
+                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+              >
+                {COMMON_TIMEZONES.map((tz) => (
+                  <option key={tz.value} value={tz.value}>
+                    {tz.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
 
-        <div className="pt-2 border-t border-slate-100 space-y-3">
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-              Notify by Gmail (optional)
-            </label>
-            <input
-              type="text"
-              value={notifyEmails}
-              onChange={(e) => setNotifyEmails(e.target.value)}
-              placeholder="person1@gmail.com, person2@gmail.com"
-              className="w-full rounded-lg border border-slate-200 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
-            <p className="text-[11px] text-slate-500 mt-1">
-              Separate multiple Gmail/email addresses with commas. They will be
-              notified when the meeting is scheduled, rescheduled, or cancelled.
-            </p>
-          </div>
-
+        {/* Mode Toggle */}
+        <div className="pt-2 border-t border-slate-100 space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <button
               type="button"
@@ -375,7 +468,7 @@ export function ScheduleMeetingForm({
                 Separate meeting per person
               </p>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                Same time slot, own private Meet link &amp; Gmail per person.
+                Add each person with their own time slot using +.
               </p>
             </button>
 
@@ -392,17 +485,99 @@ export function ScheduleMeetingForm({
                 One shared group meeting
               </p>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                Everyone joins the same single Google Meet link.
+                Everyone joins together at one time on one Meet link.
               </p>
             </button>
           </div>
 
-          {separateMeetings && parsedEmailCount > 1 && (
-            <p className="text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-lg px-3 py-2">
-              Will create <strong>{parsedEmailCount} separate meetings</strong>{" "}
-              with <strong>{parsedEmailCount} unique Google Meet links</strong>{" "}
-              at the exact same time slot.
-            </p>
+          {separateMeetings ? (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-semibold text-slate-700">
+                  People &amp; Time Slots *
+                </label>
+                <button
+                  type="button"
+                  onClick={addPersonSlot}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-semibold px-3 py-1.5 transition-colors cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Add Person
+                </button>
+              </div>
+
+              <div className="space-y-2.5">
+                {personSlots.map((slot, index) => (
+                  <div
+                    key={slot.id}
+                    className="flex flex-col sm:flex-row sm:items-center gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3"
+                  >
+                    <span className="text-[11px] font-semibold text-slate-500 sm:w-20 shrink-0">
+                      Person {index + 1}
+                    </span>
+                    <input
+                      type="email"
+                      required
+                      value={slot.email}
+                      onChange={(e) =>
+                        updatePersonSlot(slot.id, { email: e.target.value })
+                      }
+                      placeholder={`person${index + 1}@gmail.com`}
+                      className="flex-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="time"
+                        required
+                        value={slot.time}
+                        onChange={(e) =>
+                          updatePersonSlot(slot.id, { time: e.target.value })
+                        }
+                        className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                      {personSlots.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => removePersonSlot(slot.id)}
+                          className="p-2 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
+                          title="Remove person"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer pt-1">
+                <input
+                  type="checkbox"
+                  checked={useSameLink}
+                  onChange={(e) => setUseSameLink(e.target.checked)}
+                  className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                />
+                Use the <strong>same Google Meet link</strong> for all people
+                (each gets their own scheduled time &amp; Gmail invite)
+              </label>
+            </div>
+          ) : (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Notify by Gmail (optional)
+              </label>
+              <input
+                type="text"
+                value={notifyEmails}
+                onChange={(e) => setNotifyEmails(e.target.value)}
+                placeholder="person1@gmail.com, person2@gmail.com"
+                className="w-full rounded-lg border border-slate-200 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+              <p className="text-[11px] text-slate-500 mt-1">
+                Separate multiple Gmail/email addresses with commas. They will
+                all join the same Meet link at the same time.
+              </p>
+            </div>
           )}
         </div>
 
@@ -419,7 +594,11 @@ export function ScheduleMeetingForm({
             className="inline-flex items-center gap-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 px-5 py-2.5 text-sm font-medium text-white shadow-sm cursor-pointer"
           >
             <Video className="h-4 w-4" />
-            {submitting ? "Scheduling..." : "Schedule & Generate Meet Link"}
+            {submitting
+              ? "Scheduling..."
+              : separateMeetings && personSlots.length > 1
+              ? `Schedule ${personSlots.length} Meetings`
+              : "Schedule & Generate Meet Link"}
           </button>
         </div>
       </form>

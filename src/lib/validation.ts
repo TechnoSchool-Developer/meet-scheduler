@@ -19,6 +19,15 @@ export const createMeetingSchema = z.object({
   extraEmails: z.array(z.string().trim().email()).default([]),
   notifyEmails: z.string().trim().max(2000).optional().nullable(),
   separateMeetings: z.boolean().optional().default(false),
+  useSameLink: z.boolean().optional().default(true),
+  personSlots: z
+    .array(
+      z.object({
+        email: z.string().trim().email("Valid email is required for each person"),
+        startTime: z.string().datetime({ message: "Valid start time required" }),
+      })
+    )
+    .optional(),
   ignoreConflicts: z.boolean().optional().default(false),
 });
 
