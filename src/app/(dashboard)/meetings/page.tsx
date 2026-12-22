@@ -23,6 +23,7 @@ export default async function MeetingsPage() {
         timezone: m.timezone,
         status: m.status,
         meetLink: m.meetLink,
+        notifyEmails: m.notifyEmails,
         isSimulated: m.isSimulated,
         attendees: m.attendees.map((a) => ({
           id: a.id,

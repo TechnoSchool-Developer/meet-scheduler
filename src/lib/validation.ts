@@ -18,6 +18,7 @@ export const createMeetingSchema = z.object({
   clientIds: z.array(z.string()).default([]),
   extraEmails: z.array(z.string().trim().email()).default([]),
   notifyEmails: z.string().trim().max(2000).optional().nullable(),
+  separateMeetings: z.boolean().optional().default(false),
   ignoreConflicts: z.boolean().optional().default(false),
 });
 

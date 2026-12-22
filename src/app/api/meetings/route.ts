@@ -89,8 +89,12 @@ export async function POST(req: NextRequest) {
       startTime.getTime() + parsed.data.durationMinutes * 60_000
     );
 
-    // Check conflicts before booking
-    if (!parsed.data.ignoreConflicts) {
+    const notifyList = parseEmailList(parsed.data.notifyEmails);
+    const isSeparateMode =
+      Boolean(parsed.data.separateMeetings) && notifyList.length > 1;
+
+    // Check conflicts before booking (skipped in separate-per-person mode so same time slots are allowed)
+    if (!parsed.data.ignoreConflicts && !isSeparateMode) {
       const { busy } = await checkCalendarAvailability(
         user.id,
         startTime,
@@ -108,7 +112,80 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const notifyList = parseEmailList(parsed.data.notifyEmails);
+    if (isSeparateMode) {
+      const createdMeetings = [];
+      let sentCount = 0;
+      let simulatedCount = 0;
+
+      for (const email of notifyList) {
+        const label = email.split("@")[0];
+        const meetingTitle = `${parsed.data.title} (${label})`;
+
+        const { googleEventId, meetLink, isSimulated } =
+          await createGoogleMeetEvent({
+            userId: user.id,
+            title: meetingTitle,
+            description: parsed.data.description,
+            startTime,
+            endTime,
+            timezone: parsed.data.timezone,
+            attendees: [{ email }],
+          });
+
+        const meeting = await prisma.meeting.create({
+          data: {
+            userId: user.id,
+            title: meetingTitle,
+            description: parsed.data.description || null,
+            startTime,
+            endTime,
+            timezone: parsed.data.timezone,
+            status: "SCHEDULED",
+            googleEventId,
+            meetLink,
+            notifyEmails: email,
+            isSimulated,
+          },
+          include: {
+            attendees: true,
+          },
+        });
+
+        const emailResult = await sendMeetingEmailNotification({
+          recipients: [email],
+          action: "SCHEDULED",
+          title: meeting.title,
+          description: meeting.description,
+          startTime,
+          endTime,
+          timezone: meeting.timezone,
+          meetLink,
+        });
+
+        if (emailResult.sent) sentCount += 1;
+        if (emailResult.simulated) simulatedCount += 1;
+
+        createdMeetings.push(meeting);
+      }
+
+      await createInAppNotification({
+        userId: user.id,
+        type: "SCHEDULED",
+        title: `${createdMeetings.length} separate meetings scheduled`,
+        message:
+          sentCount > 0
+            ? `Individual Meet links & Gmail notifications sent to ${sentCount}/${notifyList.length} recipients.`
+            : simulatedCount > 0
+            ? `${createdMeetings.length} separate meetings saved (Gmail demo mode).`
+            : `${createdMeetings.length} separate meetings created for ${parsed.data.title}.`,
+        link: "/meetings",
+      });
+
+      return NextResponse.json(
+        { meeting: createdMeetings[0], meetings: createdMeetings },
+        { status: 201 }
+      );
+    }
 
     // Create Google Calendar event with Google Meet link (or simulated link if not connected)
     const { googleEventId, meetLink, isSimulated } =

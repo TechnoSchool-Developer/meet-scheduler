@@ -30,6 +30,7 @@ export interface MeetingItem {
   timezone: string;
   status: string;
   meetLink: string | null;
+  notifyEmails?: string | null;
   isSimulated: boolean;
   attendees: {
     id: string;
@@ -281,6 +282,11 @@ export function MeetingsListClient({
                         ({meeting.timezone})
                       </span>
                     </p>
+                    {meeting.notifyEmails && (
+                      <p className="text-xs text-blue-700">
+                        Recipient: {meeting.notifyEmails}
+                      </p>
+                    )}
                     {meeting.description && (
                       <p className="text-xs text-slate-500 line-clamp-2 pt-0.5">
                         {meeting.description}
